@@ -1,0 +1,42 @@
+# Environment & Secrets
+.env
+.env.local
+.env.*.local
+apps/api/.env
+apps/web/.env.local
+apps/worker/.env
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+*.egg-info/
+.coverage
+htmlcov/
+
+# Node / Next.js
+node_modules/
+apps/web/.next/
+apps/web/out/
+apps/web/dist/
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+
+# Local persistent dev databases & uploads (never commit user photos or biometrics)
+*.db
+*.sqlite
+*.sqlite3
+backups/
+storage/
+uploads/
+tmp/
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

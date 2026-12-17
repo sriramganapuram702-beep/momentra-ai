@@ -1,0 +1,31 @@
+services:
+  - type: web
+    name: momentra-api
+    env: docker
+    dockerfilePath: ../apps/api/Dockerfile
+    dockerContext: ../apps/api
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: SECRET_KEY
+        generateValue: true
+      - key: DATABASE_URL
+        sync: false
+      - key: REDIS_URL
+        sync: false
+
+  - type: worker
+    name: momentra-worker
+    env: docker
+    dockerfilePath: ../apps/worker/Dockerfile
+    dockerContext: ../apps/worker
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: DATABASE_URL
+        sync: false
+      - key: REDIS_URL
+        sync: false
