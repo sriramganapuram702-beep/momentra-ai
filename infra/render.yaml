@@ -1,31 +1,59 @@
+databases:
+  - name: momentra-postgres
+    plan: free
+    databaseName: momentra_db
+    user: momentra
+
 services:
   - type: web
     name: momentra-api
-    env: docker
-    dockerfilePath: ../apps/api/Dockerfile
-    dockerContext: ../apps/api
+    plan: free
+    runtime: docker
+    dockerfilePath: ./apps/api/Dockerfile
+    dockerContext: ./apps/api
     healthCheckPath: /api/v1/health
     envVars:
       - key: ENVIRONMENT
         value: production
       - key: COOKIE_SECURE
         value: "true"
+      - key: COOKIE_SAMESITE
+        value: none
+      - key: CELERY_WORKER_ENABLED
+        value: "false"
       - key: SECRET_KEY
         generateValue: true
       - key: DATABASE_URL
+        fromDatabase:
+          name: momentra-postgres
+          property: connectionString
+      - key: EMAIL_PROVIDER
+        value: smtp
+      - key: STORAGE_PROVIDER
+        value: s3
+      - key: FRONTEND_URL
+        value: https://momentra-ai.vercel.app
+      - key: CORS_ORIGINS
+        value: https://momentra-ai.vercel.app,https://momentra-ai-team-spirit-c5da.vercel.app
+      - key: API_BASE_URL
         sync: false
-      - key: REDIS_URL
+      - key: SMTP_HOST
+        value: smtp.gmail.com
+      - key: SMTP_PORT
+        value: "587"
+      - key: SMTP_USER
         sync: false
-
-  - type: worker
-    name: momentra-worker
-    env: docker
-    dockerfilePath: ../apps/worker/Dockerfile
-    dockerContext: ../apps/worker
-    envVars:
-      - key: ENVIRONMENT
-        value: production
-      - key: DATABASE_URL
+      - key: SMTP_PASSWORD
         sync: false
-      - key: REDIS_URL
+      - key: EMAIL_FROM
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: S3_BUCKET_NAME
+        sync: false
+      - key: S3_ENDPOINT_URL
+        sync: false
+      - key: AWS_ACCESS_KEY_ID
+        sync: false
+      - key: AWS_SECRET_ACCESS_KEY
         sync: false

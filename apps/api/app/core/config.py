@@ -44,6 +44,7 @@ class Settings(BaseSettings):
     db_max_overflow: int = 10
 
     # Redis & Celery
+    celery_worker_enabled: bool = False
     redis_url: str = "redis://localhost:6379/0"
     celery_broker_url: str = "redis://localhost:6379/0"
     celery_result_backend: str = "redis://localhost:6379/1"
@@ -88,7 +89,23 @@ class Settings(BaseSettings):
 
     @property
     def cors_origin_list(self) -> List[str]:
-        return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+        raw = self.cors_origins.strip()
+        if raw.startswith("["):
+            import json
+
+            try:
+                parsed = json.loads(raw)
+                if isinstance(parsed, list):
+                    return [str(o).strip() for o in parsed if str(o).strip()]
+            except Exception:
+                pass
+        return [origin.strip() for origin in raw.split(",") if origin.strip()]
+
+    @property
+    def use_s3_storage(self) -> bool:
+        return self.storage_provider == "s3" and bool(
+            self.aws_access_key_id.strip() and self.aws_secret_access_key.strip()
+        )
 
     @property
     def is_postgres(self) -> bool:
@@ -97,6 +114,16 @@ class Settings(BaseSettings):
     @property
     def is_production(self) -> bool:
         return self.environment.lower() == "production"
+
+    @field_validator("database_url")
+    @classmethod
+    def normalize_database_url(cls, v: str) -> str:
+        val = v.strip()
+        if val.startswith("postgres://"):
+            return "postgresql+psycopg://" + val[len("postgres://") :]
+        if val.startswith("postgresql://"):
+            return "postgresql+psycopg://" + val[len("postgresql://") :]
+        return val
 
     @field_validator("environment")
     @classmethod

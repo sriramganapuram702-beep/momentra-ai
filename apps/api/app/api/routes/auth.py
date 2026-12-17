@@ -446,7 +446,12 @@ def logout(
     db.commit()
 
     settings = get_settings()
-    response.delete_cookie(key=settings.session_cookie_name, path="/")
+    response.delete_cookie(
+        key=settings.session_cookie_name,
+        path="/",
+        secure=settings.cookie_secure,
+        samesite=settings.cookie_samesite,
+    )
     return {"message": "Signed out successfully."}
 
 
@@ -500,5 +505,10 @@ def delete_my_account(
     db.commit()
 
     settings = get_settings()
-    response.delete_cookie(key=settings.session_cookie_name, path="/")
+    response.delete_cookie(
+        key=settings.session_cookie_name,
+        path="/",
+        secure=settings.cookie_secure,
+        samesite=settings.cookie_samesite,
+    )
     return {"message": "Account scheduled for deletion and all sessions revoked."}

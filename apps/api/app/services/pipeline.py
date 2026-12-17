@@ -114,28 +114,31 @@ def process_photo_job(photo_id: str) -> None:
 
 
 def enqueue_photo_processing(photo_id: str, background_tasks: Optional[BackgroundTasks] = None) -> str:
-    """Dispatch photo job to Celery/Redis if available, else background worker thread."""
+    """Dispatch photo job to Celery/Redis when an external worker is enabled, else in-process background worker."""
     settings = get_settings()
-    try:
-        import redis
-        from celery import Celery
+    if settings.celery_worker_enabled:
+        try:
+            import redis
+            from celery import Celery
 
-        r = redis.from_url(settings.redis_url, socket_connect_timeout=0.3)
-        r.ping()
-        celery_client = Celery(
-            "momentra_worker",
-            broker=settings.celery_broker_url,
-            backend=settings.celery_result_backend,
-        )
-        celery_client.send_task("worker.process_photo", args=[photo_id])
-        return "celery"
-    except Exception:
-        if background_tasks is not None:
-            background_tasks.add_task(process_photo_job, photo_id)
-            return "fastapi_background"
-        thread = threading.Thread(target=process_photo_job, args=(photo_id,), daemon=True)
-        thread.start()
-        return "thread_pool"
+            r = redis.from_url(settings.redis_url, socket_connect_timeout=0.3)
+            r.ping()
+            celery_client = Celery(
+                "momentra_worker",
+                broker=settings.celery_broker_url,
+                backend=settings.celery_result_backend,
+            )
+            celery_client.send_task("worker.process_photo", args=[photo_id])
+            return "celery"
+        except Exception as exc:
+            logger.warning("Celery dispatch failed, falling back to in-process worker: %s", exc)
+
+    if background_tasks is not None:
+        background_tasks.add_task(process_photo_job, photo_id)
+        return "fastapi_background"
+    thread = threading.Thread(target=process_photo_job, args=(photo_id,), daemon=True)
+    thread.start()
+    return "thread_pool"
 
 
 def run_attendee_search_sync(search_session_id: str, selfie_bytes: bytes) -> None:

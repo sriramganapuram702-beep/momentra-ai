@@ -27,7 +27,7 @@ async def lifespan(_app: FastAPI):
     settings = get_settings()
     logger.info("Starting %s (%s)", settings.app_name, settings.environment)
 
-    if settings.storage_provider == "local":
+    if not settings.use_s3_storage:
         Path(settings.local_storage_path).mkdir(parents=True, exist_ok=True)
 
     # Ensure schema exists in dev/test; production deployments also run `alembic upgrade head`.

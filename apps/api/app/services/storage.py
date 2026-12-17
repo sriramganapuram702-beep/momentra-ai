@@ -66,7 +66,7 @@ class StorageService:
     def create_presigned_upload(self, key: str, content_type: str) -> dict:
         settings = get_settings()
         ttl = settings.presigned_url_expiry_seconds
-        if settings.storage_provider == "s3":
+        if settings.use_s3_storage:
             client = self._get_s3_client()
             url = client.generate_presigned_url(
                 "put_object",
@@ -87,7 +87,7 @@ class StorageService:
     def create_signed_download_url(self, key: str, filename: Optional[str] = None) -> str:
         settings = get_settings()
         ttl = settings.presigned_url_expiry_seconds
-        if settings.storage_provider == "s3":
+        if settings.use_s3_storage:
             client = self._get_s3_client()
             params: dict[str, Any] = {"Bucket": settings.s3_bucket_name, "Key": key}
             if filename:
@@ -101,7 +101,7 @@ class StorageService:
 
     def put_bytes(self, key: str, data: bytes, content_type: str = "application/octet-stream") -> None:
         settings = get_settings()
-        if settings.storage_provider == "s3":
+        if settings.use_s3_storage:
             client = self._get_s3_client()
             client.put_object(
                 Bucket=settings.s3_bucket_name,
@@ -117,7 +117,7 @@ class StorageService:
 
     def get_bytes(self, key: str) -> bytes:
         settings = get_settings()
-        if settings.storage_provider == "s3":
+        if settings.use_s3_storage:
             client = self._get_s3_client()
             obj = client.get_object(Bucket=settings.s3_bucket_name, Key=key)
             return obj["Body"].read()
@@ -129,7 +129,7 @@ class StorageService:
 
     def exists(self, key: str) -> bool:
         settings = get_settings()
-        if settings.storage_provider == "s3":
+        if settings.use_s3_storage:
             try:
                 self._get_s3_client().head_object(Bucket=settings.s3_bucket_name, Key=key)
                 return True
@@ -141,7 +141,7 @@ class StorageService:
         if not key:
             return
         settings = get_settings()
-        if settings.storage_provider == "s3":
+        if settings.use_s3_storage:
             try:
                 self._get_s3_client().delete_object(Bucket=settings.s3_bucket_name, Key=key)
             except Exception:

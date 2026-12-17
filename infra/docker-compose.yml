@@ -57,8 +57,8 @@ services:
 
   worker:
     build:
-      context: ../apps/worker
-      dockerfile: Dockerfile
+      context: ..
+      dockerfile: apps/worker/Dockerfile
     container_name: momentra-worker
     restart: unless-stopped
     env_file:
