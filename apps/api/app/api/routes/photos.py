@@ -38,15 +38,15 @@ class UploadFileDescriptor(BaseModel):
 
 
 class InitiateBulkUploadRequest(BaseModel):
-    files: List[UploadFileDescriptor] = Field(min_length=1, max_length=500)
+    files: List[UploadFileDescriptor] = Field(min_length=1, max_length=1000)
 
 
 class CompleteBulkUploadRequest(BaseModel):
-    photo_ids: List[str] = Field(min_length=1, max_length=500)
+    photo_ids: List[str] = Field(min_length=1, max_length=1000)
 
 
 class BulkDeleteRequest(BaseModel):
-    photo_ids: List[str] = Field(min_length=1, max_length=500)
+    photo_ids: List[str] = Field(min_length=1, max_length=1000)
 
 
 def _serialize_photo(photo: Photo) -> dict:
@@ -460,5 +460,11 @@ def delete_single_photo(
     storage_service.delete_object(photo.storage_key)
     storage_service.delete_object(photo.thumbnail_key)
     event.total_photos = max(0, event.total_photos - 1)
+    if photo.upload_status == "uploaded" and photo.file_size_bytes > 0:
+        profile = db.execute(
+            select(PhotographerProfile).where(PhotographerProfile.user_id == event.owner_id)
+        ).scalar_one_or_none()
+        if profile is not None:
+            profile.storage_used_bytes = max(0, profile.storage_used_bytes - photo.file_size_bytes)
     db.commit()
     return {"message": "Photo deleted."}

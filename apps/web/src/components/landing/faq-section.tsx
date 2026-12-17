@@ -15,7 +15,7 @@ const FAQS = [
   },
   {
     q: "How many photographs can a photographer upload per event?",
-    a: "Upload capacity scales with your subscription tier—from 300 photos per event on Free up to 50,000+ on Business—with SHA-256 duplicate detection, parallel uploads, automatic thumbnail generation, and asynchronous AI indexing.",
+    a: "Upload capacity scales with your subscription tier—from 3,500 photos per event (up to 100 MB each) on Free up to 100,000+ on Business—with SHA-256 duplicate detection, parallel multi-batch uploads, automatic thumbnail generation, and asynchronous AI indexing.",
   },
   {
     q: "Can multiple photographers collaborate on a single wedding or festival?",

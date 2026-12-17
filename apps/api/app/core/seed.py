@@ -14,16 +14,16 @@ DEFAULT_PLANS = [
         "monthly_price_cents": 0,
         "annual_price_cents": 0,
         "currency": "USD",
-        "max_events": 2,
-        "max_storage_bytes": 2 * 1024 * 1024 * 1024,  # 2 GB
-        "max_photos_per_event": 300,
+        "max_events": 5,
+        "max_storage_bytes": 25 * 1024 * 1024 * 1024,  # 25 GB
+        "max_photos_per_event": 3500,
         "max_collaborators": 0,
         "custom_branding_enabled": False,
         "priority_processing_enabled": False,
         "features_json": [
-            "Up to 2 active events",
-            "2 GB cloud media storage",
-            "Standard AI face indexing",
+            "Up to 5 active events",
+            "25 GB cloud media storage",
+            "Up to 3,500 photos per event (100 MB/photo)",
             "Event QR code & Event ID",
             "Attendee OTP & consent flow",
         ],
@@ -34,17 +34,17 @@ DEFAULT_PLANS = [
         "monthly_price_cents": 2900,
         "annual_price_cents": 29000,
         "currency": "USD",
-        "max_events": 12,
-        "max_storage_bytes": 50 * 1024 * 1024 * 1024,  # 50 GB
-        "max_photos_per_event": 3000,
+        "max_events": 20,
+        "max_storage_bytes": 100 * 1024 * 1024 * 1024,  # 100 GB
+        "max_photos_per_event": 10000,
         "max_collaborators": 2,
         "custom_branding_enabled": True,
         "priority_processing_enabled": False,
         "features_json": [
-            "Up to 12 active events",
-            "50 GB cloud media storage",
+            "Up to 20 active events",
+            "100 GB cloud media storage",
+            "Up to 10,000 photos per event (100 MB/photo)",
             "Custom studio logo & watermark",
-            "Bulk drag-and-drop uploads",
             "2 event collaborators",
         ],
     },
@@ -54,16 +54,16 @@ DEFAULT_PLANS = [
         "monthly_price_cents": 7900,
         "annual_price_cents": 79000,
         "currency": "USD",
-        "max_events": 50,
-        "max_storage_bytes": 250 * 1024 * 1024 * 1024,  # 250 GB
-        "max_photos_per_event": 15000,
+        "max_events": 75,
+        "max_storage_bytes": 500 * 1024 * 1024 * 1024,  # 500 GB
+        "max_photos_per_event": 25000,
         "max_collaborators": 8,
         "custom_branding_enabled": True,
         "priority_processing_enabled": True,
         "features_json": [
-            "Up to 50 active events",
-            "250 GB cloud media storage",
-            "Priority AI queue processing",
+            "Up to 75 active events",
+            "500 GB cloud media storage",
+            "Up to 25,000 photos per event",
             "Full event analytics & ZIP delivery",
             "Up to 8 team collaborators",
         ],
@@ -75,15 +75,15 @@ DEFAULT_PLANS = [
         "annual_price_cents": 199000,
         "currency": "USD",
         "max_events": 500,
-        "max_storage_bytes": 1024 * 1024 * 1024 * 1024,  # 1 TB
-        "max_photos_per_event": 50000,
+        "max_storage_bytes": 2 * 1024 * 1024 * 1024 * 1024,  # 2 TB
+        "max_photos_per_event": 100000,
         "max_collaborators": 50,
         "custom_branding_enabled": True,
         "priority_processing_enabled": True,
         "features_json": [
             "500+ events & multi-photographer orgs",
-            "1 TB cloud media storage",
-            "Dedicated priority AI workers",
+            "2 TB cloud media storage",
+            "Up to 100,000 photos per event",
             "Extended audit & revenue analytics",
             "Up to 50 collaborators per event",
         ],
@@ -92,13 +92,23 @@ DEFAULT_PLANS = [
 
 
 def ensure_seed_data(db: Session) -> None:
-    """Seed default subscription plans and optional super admin if absent."""
-    existing_codes = {
-        row[0] for row in db.execute(select(SubscriptionPlan.code)).all()
+    """Seed default subscription plans and upgrade baseline plan quotas when increased."""
+    existing_plans = {
+        plan.code: plan
+        for plan in db.execute(select(SubscriptionPlan)).scalars().all()
     }
     for plan_data in DEFAULT_PLANS:
-        if plan_data["code"] not in existing_codes:
+        existing = existing_plans.get(plan_data["code"])
+        if existing is None:
             db.add(SubscriptionPlan(**plan_data))
+        else:
+            changed = False
+            for field in ("max_events", "max_storage_bytes", "max_photos_per_event"):
+                if getattr(existing, field) < plan_data[field]:
+                    setattr(existing, field, plan_data[field])
+                    changed = True
+            if changed:
+                existing.features_json = plan_data["features_json"]
 
     settings = get_settings()
     admin_email = settings.initial_super_admin_email.strip().lower()

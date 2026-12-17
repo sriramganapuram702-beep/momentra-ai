@@ -15,10 +15,12 @@ from app.core.errors import AppError
 ALLOWED_MIME_TYPES = {
     "image/jpeg": ".jpg",
     "image/jpg": ".jpg",
+    "image/pjpeg": ".jpg",
     "image/png": ".png",
+    "image/x-png": ".png",
     "image/webp": ".webp",
 }
-MAX_FILE_SIZE_BYTES = 35 * 1024 * 1024  # 35 MB
+MAX_FILE_SIZE_BYTES = 100 * 1024 * 1024  # 100 MB per photo (102,400 KB)
 
 
 def _sign_local_token(key: str, action: str, expires_at: int) -> str:

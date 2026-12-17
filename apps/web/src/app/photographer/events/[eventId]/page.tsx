@@ -18,7 +18,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { AccountMenu } from "@/components/layout/account-menu";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -68,6 +68,39 @@ interface UploadQueueRow {
   error?: string;
 }
 
+interface BatchUploadStats {
+  total: number;
+  hashed: number;
+  uploaded: number;
+  duplicates: number;
+  failed: number;
+  bytesTotal: number;
+  bytesDone: number;
+  active: boolean;
+  cancelled: boolean;
+}
+
+const MAX_FILE_SIZE_BYTES = 100 * 1024 * 1024; // 100 MB per photo
+const INITIATE_BATCH_SIZE = 100;
+const HASH_CONCURRENCY = 4;
+const UPLOAD_CONCURRENCY = 6;
+const COMPLETE_FLUSH_SIZE = 10;
+const MAX_VISIBLE_QUEUE_ROWS = 60;
+const GALLERY_PAGE_SIZE = 60;
+
+function resolveImageMimeType(file: File): string | null {
+  const raw = (file.type || "").toLowerCase().trim();
+  if (raw === "image/jpeg" || raw === "image/jpg" || raw === "image/pjpeg") return "image/jpeg";
+  if (raw === "image/png" || raw === "image/x-png") return "image/png";
+  if (raw === "image/webp") return "image/webp";
+
+  const lower = file.name.toLowerCase();
+  if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+  if (lower.endsWith(".png")) return "image/png";
+  if (lower.endsWith(".webp")) return "image/webp";
+  return null;
+}
+
 async function computeSha256Hex(file: File): Promise<string> {
   const buf = await file.arrayBuffer();
   const hashBuf = await crypto.subtle.digest("SHA-256", buf);
@@ -76,12 +109,37 @@ async function computeSha256Hex(file: File): Promise<string> {
     .join("");
 }
 
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  worker: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let cursor = 0;
+
+  async function runWorker() {
+    while (true) {
+      const idx = cursor;
+      cursor += 1;
+      if (idx >= items.length) break;
+      results[idx] = await worker(items[idx], idx);
+    }
+  }
+
+  const workers = Array.from({ length: Math.min(limit, items.length) }, () => runWorker());
+  await Promise.all(workers);
+  return results;
+}
+
 export default function PhotographerEventWorkspacePage() {
   const params = useParams<{ eventId: string }>();
   const eventId = params.eventId;
   const queryClient = useQueryClient();
 
   const [uploadQueue, setUploadQueue] = useState<UploadQueueRow[]>([]);
+  const [batchStats, setBatchStats] = useState<BatchUploadStats | null>(null);
+  const [failedFiles, setFailedFiles] = useState<File[]>([]);
+  const [galleryPage, setGalleryPage] = useState(1);
   const [selectedAlbumId, setSelectedAlbumId] = useState<string>("");
   const [newAlbumName, setNewAlbumName] = useState("");
   const [collabEmail, setCollabEmail] = useState("");
@@ -89,6 +147,9 @@ export default function PhotographerEventWorkspacePage() {
   const [copiedCode, setCopiedCode] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [selectedPhotoIds, setSelectedPhotoIds] = useState<string[]>([]);
+
+  const cancelRequestedRef = useRef(false);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
   const eventQuery = useQuery({
     queryKey: ["event-detail", eventId],
@@ -113,10 +174,10 @@ export default function PhotographerEventWorkspacePage() {
   });
 
   const photosQuery = useQuery({
-    queryKey: ["event-photos", eventId, selectedAlbumId],
+    queryKey: ["event-photos", eventId, selectedAlbumId, galleryPage],
     queryFn: () =>
-      api.get<{ total: number; photos: PhotoItem[] }>(
-        `/api/v1/photos/events/${eventId}?page=1&page_size=60${
+      api.get<{ total: number; page: number; page_size: number; photos: PhotoItem[] }>(
+        `/api/v1/photos/events/${eventId}?page=${galleryPage}&page_size=${GALLERY_PAGE_SIZE}${
           selectedAlbumId ? `&album_id=${selectedAlbumId}` : ""
         }`
       ),
@@ -144,113 +205,254 @@ export default function PhotographerEventWorkspacePage() {
       }>(`/api/v1/events/${eventId}/collaborators`),
   });
 
-  const handleFilesSelected = useCallback(
-    async (fileList: FileList | null) => {
-      if (!fileList || fileList.length === 0) return;
-      setUploadError(null);
-      const files = Array.from(fileList);
+  const pushQueueRow = useCallback((row: UploadQueueRow) => {
+    setUploadQueue((prev) => {
+      const idx = prev.findIndex((item) => item.localId === row.localId);
+      if (idx >= 0) {
+        const next = [...prev];
+        next[idx] = row;
+        return next;
+      }
+      return [row, ...prev].slice(0, MAX_VISIBLE_QUEUE_ROWS);
+    });
+  }, []);
 
-      const initialRows: UploadQueueRow[] = files.map((f, idx) => ({
-        localId: `${Date.now()}-${idx}-${f.name}`,
-        filename: f.name,
-        size: f.size,
-        status: "hashing",
-        progress: 5,
-      }));
-      setUploadQueue((prev) => [...initialRows, ...prev]);
+  const handleCancelUploads = useCallback(() => {
+    cancelRequestedRef.current = true;
+    abortControllerRef.current?.abort();
+    setBatchStats((prev) => (prev ? { ...prev, active: false, cancelled: true } : prev));
+  }, []);
+
+  const processUploadFiles = useCallback(
+    async (rawFiles: File[]) => {
+      if (rawFiles.length === 0) return;
+      setUploadError(null);
+      setFailedFiles([]);
+      cancelRequestedRef.current = false;
+      abortControllerRef.current = new AbortController();
+
+      const validEntries: Array<{ file: File; mime: string; localId: string }> = [];
+      const rejectedNotes: string[] = [];
+
+      rawFiles.forEach((file, idx) => {
+        const mime = resolveImageMimeType(file);
+        if (!mime) {
+          rejectedNotes.push(`${file.name}: unsupported type`);
+          return;
+        }
+        if (file.size <= 0 || file.size > MAX_FILE_SIZE_BYTES) {
+          rejectedNotes.push(`${file.name}: exceeds 100 MB limit (${formatBytes(file.size)})`);
+          return;
+        }
+        validEntries.push({
+          file,
+          mime,
+          localId: `${Date.now()}-${idx}-${file.name}`,
+        });
+      });
+
+      if (rejectedNotes.length > 0) {
+        setUploadError(
+          `Skipped ${rejectedNotes.length} file(s): ${rejectedNotes.slice(0, 3).join("; ")}${
+            rejectedNotes.length > 3 ? "..." : ""
+          }`
+        );
+      }
+      if (validEntries.length === 0) return;
+
+      const bytesTotal = validEntries.reduce((acc, entry) => acc + entry.file.size, 0);
+      setBatchStats({
+        total: validEntries.length,
+        hashed: 0,
+        uploaded: 0,
+        duplicates: 0,
+        failed: 0,
+        bytesTotal,
+        bytesDone: 0,
+        active: true,
+        cancelled: false,
+      });
+
+      const pendingCompleteBuffer: string[] = [];
+      const flushCompleted = async (force: boolean) => {
+        while (
+          pendingCompleteBuffer.length >= COMPLETE_FLUSH_SIZE ||
+          (force && pendingCompleteBuffer.length > 0)
+        ) {
+          const slice = pendingCompleteBuffer.splice(0, COMPLETE_FLUSH_SIZE);
+          await api.post(`/api/v1/photos/events/${eventId}/uploads/complete`, {
+            photo_ids: slice,
+          });
+        }
+      };
 
       try {
-        // Compute SHA-256 hashes client-side for duplicate prevention
-        const descriptors = await Promise.all(
-          files.map(async (file) => ({
-            file,
-            hash: await computeSha256Hex(file),
-          }))
-        );
+        for (let start = 0; start < validEntries.length; start += INITIATE_BATCH_SIZE) {
+          if (cancelRequestedRef.current) break;
+          const chunk = validEntries.slice(start, start + INITIATE_BATCH_SIZE);
 
-        const initRes = await api.post<{
-          items: Array<{
-            filename: string;
-            is_duplicate: boolean;
-            photo_id?: string;
-            upload?: { method: string; url: string; headers: Record<string, string> };
-          }>;
-        }>(`/api/v1/photos/events/${eventId}/uploads/initiate`, {
-          files: descriptors.map((d) => ({
-            filename: d.file.name,
-            content_type: d.file.type || "image/jpeg",
-            file_size_bytes: d.file.size,
-            file_hash_sha256: d.hash,
-            album_id: selectedAlbumId || undefined,
-          })),
-        });
+          chunk.slice(0, 12).forEach((entry) =>
+            pushQueueRow({
+              localId: entry.localId,
+              filename: entry.file.name,
+              size: entry.file.size,
+              status: "hashing",
+              progress: 10,
+            })
+          );
 
-        const completedIds: string[] = [];
+          const hashedChunk = await mapWithConcurrency(chunk, HASH_CONCURRENCY, async (entry) => {
+            if (cancelRequestedRef.current) {
+              return { ...entry, hash: "" };
+            }
+            const hash = await computeSha256Hex(entry.file);
+            setBatchStats((prev) => (prev ? { ...prev, hashed: prev.hashed + 1 } : prev));
+            return { ...entry, hash };
+          });
 
-        await Promise.all(
-          initRes.items.map(async (item, i) => {
-            const localId = initialRows[i].localId;
+          if (cancelRequestedRef.current) break;
+
+          const initRes = await api.post<{
+            items: Array<{
+              filename: string;
+              is_duplicate: boolean;
+              photo_id?: string;
+              upload?: { method: string; url: string; headers: Record<string, string> };
+            }>;
+          }>(`/api/v1/photos/events/${eventId}/uploads/initiate`, {
+            files: hashedChunk.map((d) => ({
+              filename: d.file.name,
+              content_type: d.mime,
+              file_size_bytes: d.file.size,
+              file_hash_sha256: d.hash,
+              album_id: selectedAlbumId || undefined,
+            })),
+          });
+
+          await mapWithConcurrency(initRes.items, UPLOAD_CONCURRENCY, async (item, i) => {
+            if (cancelRequestedRef.current) return;
+            const entry = hashedChunk[i];
+            if (!entry) return;
+
             if (item.is_duplicate || !item.upload || !item.photo_id) {
-              setUploadQueue((prev) =>
-                prev.map((r) =>
-                  r.localId === localId ? { ...r, status: "duplicate", progress: 100 } : r
-                )
+              pushQueueRow({
+                localId: entry.localId,
+                filename: entry.file.name,
+                size: entry.file.size,
+                status: "duplicate",
+                progress: 100,
+              });
+              setBatchStats((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      duplicates: prev.duplicates + 1,
+                      bytesDone: prev.bytesDone + entry.file.size,
+                    }
+                  : prev
               );
               return;
             }
 
-            setUploadQueue((prev) =>
-              prev.map((r) =>
-                r.localId === localId ? { ...r, status: "uploading", progress: 35 } : r
-              )
-            );
+            pushQueueRow({
+              localId: entry.localId,
+              filename: entry.file.name,
+              size: entry.file.size,
+              status: "uploading",
+              progress: 40,
+            });
 
-            try {
-              const putResp = await fetch(item.upload.url, {
-                method: item.upload.method || "PUT",
-                headers: item.upload.headers,
-                body: descriptors[i].file,
-              });
-              if (!putResp.ok) {
-                throw new Error(`Upload failed (${putResp.status})`);
+            let lastErr: unknown = null;
+            for (let attempt = 0; attempt < 2; attempt++) {
+              if (cancelRequestedRef.current) return;
+              try {
+                const putResp = await fetch(item.upload.url, {
+                  method: item.upload.method || "PUT",
+                  headers: item.upload.headers,
+                  body: entry.file,
+                  signal: abortControllerRef.current?.signal,
+                });
+                if (!putResp.ok) {
+                  throw new Error(`Upload failed (${putResp.status})`);
+                }
+                lastErr = null;
+                break;
+              } catch (err) {
+                lastErr = err;
+                if (cancelRequestedRef.current) return;
               }
-              completedIds.push(item.photo_id);
-              setUploadQueue((prev) =>
-                prev.map((r) =>
-                  r.localId === localId ? { ...r, status: "queued_ai", progress: 100 } : r
-                )
-              );
-            } catch (err) {
-              setUploadQueue((prev) =>
-                prev.map((r) =>
-                  r.localId === localId
-                    ? {
-                        ...r,
-                        status: "failed",
-                        progress: 0,
-                        error: err instanceof Error ? err.message : "Upload error",
-                      }
-                    : r
-                )
-              );
             }
-          })
-        );
 
-        if (completedIds.length > 0) {
-          await api.post(`/api/v1/photos/events/${eventId}/uploads/complete`, {
-            photo_ids: completedIds,
+            if (lastErr === null) {
+              pendingCompleteBuffer.push(item.photo_id);
+              pushQueueRow({
+                localId: entry.localId,
+                filename: entry.file.name,
+                size: entry.file.size,
+                status: "queued_ai",
+                progress: 100,
+              });
+              setBatchStats((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      uploaded: prev.uploaded + 1,
+                      bytesDone: prev.bytesDone + entry.file.size,
+                    }
+                  : prev
+              );
+              if (pendingCompleteBuffer.length >= COMPLETE_FLUSH_SIZE) {
+                await flushCompleted(false);
+                queryClient.invalidateQueries({ queryKey: ["event-photos", eventId] });
+                queryClient.invalidateQueries({ queryKey: ["event-proc-status", eventId] });
+              }
+            } else {
+              const errMsg = lastErr instanceof Error ? lastErr.message : "Upload error";
+              setFailedFiles((prev) => [...prev, entry.file]);
+              pushQueueRow({
+                localId: entry.localId,
+                filename: entry.file.name,
+                size: entry.file.size,
+                status: "failed",
+                progress: 0,
+                error: errMsg,
+              });
+              setBatchStats((prev) => (prev ? { ...prev, failed: prev.failed + 1 } : prev));
+            }
           });
+
+          await flushCompleted(true);
           queryClient.invalidateQueries({ queryKey: ["event-photos", eventId] });
           queryClient.invalidateQueries({ queryKey: ["event-proc-status", eventId] });
         }
       } catch (err) {
-        setUploadError(
-          err instanceof ApiClientError ? err.message : "Bulk upload initiation failed."
+        if (!cancelRequestedRef.current) {
+          setUploadError(
+            err instanceof ApiClientError ? err.message : "Bulk upload initiation failed."
+          );
+        }
+      } finally {
+        try {
+          await flushCompleted(true);
+          queryClient.invalidateQueries({ queryKey: ["event-photos", eventId] });
+          queryClient.invalidateQueries({ queryKey: ["event-proc-status", eventId] });
+        } catch {
+          // ignore secondary flush error after main catch
+        }
+        setBatchStats((prev) =>
+          prev ? { ...prev, active: false, cancelled: cancelRequestedRef.current } : prev
         );
       }
     },
-    [eventId, queryClient, selectedAlbumId]
+    [eventId, pushQueueRow, queryClient, selectedAlbumId]
+  );
+
+  const handleFilesSelected = useCallback(
+    async (fileList: FileList | null) => {
+      if (!fileList || fileList.length === 0) return;
+      await processUploadFiles(Array.from(fileList));
+    },
+    [processUploadFiles]
   );
 
   const retryMutation = useMutation({
@@ -441,13 +643,33 @@ export default function PhotographerEventWorkspacePage() {
             <div>
               <h2 className="font-display text-lg font-bold">Bulk Photo Uploader</h2>
               <p className="text-xs text-muted-foreground">
-                Supports JPG, JPEG, PNG, and WebP with SHA-256 duplicate detection and direct object uploads.
+                Supports JPG, JPEG, PNG, and WebP up to 100 MB each &bull; Stream 2,000&ndash;3,000+ photos with SHA-256 duplicate detection.
               </p>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl border border-input bg-background px-3 text-xs font-medium hover:bg-muted/60">
+                <FolderPlus className="h-3.5 w-3.5 text-primary" />
+                Select Folder (2k&ndash;3k+)
+                <input
+                  type="file"
+                  multiple
+                  ref={(el) => {
+                    if (el) el.webkitdirectory = true;
+                  }}
+                  accept="image/jpeg,image/png,image/webp"
+                  className="hidden"
+                  onChange={(e) => {
+                    handleFilesSelected(e.target.files);
+                    e.currentTarget.value = "";
+                  }}
+                />
+              </label>
               <select
                 value={selectedAlbumId}
-                onChange={(e) => setSelectedAlbumId(e.target.value)}
+                onChange={(e) => {
+                  setSelectedAlbumId(e.target.value);
+                  setGalleryPage(1);
+                }}
                 className="h-9 rounded-xl border border-input bg-background px-3 text-xs"
               >
                 <option value="">Default Album</option>
@@ -476,19 +698,71 @@ export default function PhotographerEventWorkspacePage() {
           >
             <UploadCloud className="h-10 w-10 text-primary" />
             <span className="mt-3 font-medium">
-              Drag &amp; drop hundreds of event photos here, or click to browse
+              Drag &amp; drop thousands of event photos here, or click to browse
             </span>
             <span className="mt-1 text-xs text-muted-foreground">
-              Up to 500 files per batch &bull; Max 35 MB each
+              2,000&ndash;3,000+ photos supported &bull; Max 100 MB per photo &bull; Automatic chunked cloud streaming
             </span>
             <input
               type="file"
               multiple
               accept="image/jpeg,image/png,image/webp"
               className="hidden"
-              onChange={(e) => handleFilesSelected(e.target.files)}
+              onChange={(e) => {
+                handleFilesSelected(e.target.files);
+                e.currentTarget.value = "";
+              }}
             />
           </label>
+
+          {batchStats && (
+            <div className="mt-4 rounded-xl border border-border/70 bg-background/60 p-4 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-medium">
+                  {batchStats.active
+                    ? `Uploading batch: ${batchStats.uploaded + batchStats.duplicates} / ${batchStats.total} processed`
+                    : batchStats.cancelled
+                    ? `Upload cancelled (${batchStats.uploaded} uploaded before cancel)`
+                    : `Batch complete: ${batchStats.uploaded} uploaded, ${batchStats.duplicates} skipped duplicates, ${batchStats.failed} failed`}
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="text-muted-foreground">
+                    {formatBytes(batchStats.bytesDone)} / {formatBytes(batchStats.bytesTotal)}
+                  </span>
+                  {batchStats.active && (
+                    <Button variant="outline" size="sm" onClick={handleCancelUploads}>
+                      Cancel Upload
+                    </Button>
+                  )}
+                  {!batchStats.active && failedFiles.length > 0 && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => processUploadFiles(failedFiles)}
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      Retry Failed ({failedFiles.length})
+                    </Button>
+                  )}
+                </div>
+              </div>
+              <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-muted">
+                <div
+                  className="h-full bg-primary transition-all"
+                  style={{
+                    width: `${Math.min(
+                      100,
+                      Math.round(
+                        ((batchStats.uploaded + batchStats.duplicates + batchStats.failed) /
+                          Math.max(1, batchStats.total)) *
+                          100
+                      )
+                    )}%`,
+                  }}
+                />
+              </div>
+            </div>
+          )}
 
           {uploadQueue.length > 0 && (
             <div className="mt-4 max-h-56 space-y-2 overflow-y-auto">
@@ -551,60 +825,88 @@ export default function PhotographerEventWorkspacePage() {
                 No photographs uploaded to this event yet.
               </Card>
             ) : (
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
-                {photos.map((p) => {
-                  const selected = selectedPhotoIds.includes(p.id);
-                  return (
-                    <div
-                      key={p.id}
-                      className={`group relative overflow-hidden rounded-xl border bg-card ${
-                        selected ? "border-primary ring-2 ring-primary" : "border-border/70"
-                      }`}
-                    >
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img
-                        src={p.thumbnail_url}
-                        alt={p.original_filename}
-                        className="aspect-square w-full object-cover"
-                      />
-                      <div className="absolute left-2 top-2">
-                        <input
-                          type="checkbox"
-                          checked={selected}
-                          onChange={(e) => {
-                            setSelectedPhotoIds((prev) =>
-                              e.target.checked
-                                ? [...prev, p.id]
-                                : prev.filter((id) => id !== p.id)
-                            );
-                          }}
-                          className="h-4 w-4 rounded"
+              <>
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
+                  {photos.map((p) => {
+                    const selected = selectedPhotoIds.includes(p.id);
+                    return (
+                      <div
+                        key={p.id}
+                        className={`group relative overflow-hidden rounded-xl border bg-card ${
+                          selected ? "border-primary ring-2 ring-primary" : "border-border/70"
+                        }`}
+                      >
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={p.thumbnail_url}
+                          alt={p.original_filename}
+                          className="aspect-square w-full object-cover"
                         />
+                        <div className="absolute left-2 top-2">
+                          <input
+                            type="checkbox"
+                            checked={selected}
+                            onChange={(e) => {
+                              setSelectedPhotoIds((prev) =>
+                                e.target.checked
+                                  ? [...prev, p.id]
+                                  : prev.filter((id) => id !== p.id)
+                              );
+                            }}
+                            className="h-4 w-4 rounded"
+                          />
+                        </div>
+                        <div className="flex items-center justify-between px-2.5 py-2 text-[11px]">
+                          <span className="flex items-center gap-1 text-muted-foreground">
+                            <ScanFace className="h-3 w-3 text-sky-400" />
+                            {p.faces_detected_count}
+                          </span>
+                          <span
+                            className={`font-medium ${
+                              p.processing_status === "completed"
+                                ? "text-emerald-400"
+                                : p.processing_status === "failed"
+                                ? "text-destructive"
+                                : "text-amber-400"
+                            }`}
+                          >
+                            {p.processing_status}
+                          </span>
+                          <a href={p.original_url} target="_blank" rel="noreferrer">
+                            <Download className="h-3.5 w-3.5 text-muted-foreground hover:text-foreground" />
+                          </a>
+                        </div>
                       </div>
-                      <div className="flex items-center justify-between px-2.5 py-2 text-[11px]">
-                        <span className="flex items-center gap-1 text-muted-foreground">
-                          <ScanFace className="h-3 w-3 text-sky-400" />
-                          {p.faces_detected_count}
-                        </span>
-                        <span
-                          className={`font-medium ${
-                            p.processing_status === "completed"
-                              ? "text-emerald-400"
-                              : p.processing_status === "failed"
-                              ? "text-destructive"
-                              : "text-amber-400"
-                          }`}
-                        >
-                          {p.processing_status}
-                        </span>
-                        <a href={p.original_url} target="_blank" rel="noreferrer">
-                          <Download className="h-3.5 w-3.5 text-muted-foreground hover:text-foreground" />
-                        </a>
-                      </div>
+                    );
+                  })}
+                </div>
+                {(photosQuery.data?.total ?? 0) > GALLERY_PAGE_SIZE && (
+                  <div className="flex items-center justify-between pt-2 text-xs text-muted-foreground">
+                    <span>
+                      Page {galleryPage} of{" "}
+                      {Math.max(1, Math.ceil((photosQuery.data?.total ?? 0) / GALLERY_PAGE_SIZE))}
+                    </span>
+                    <div className="flex gap-2">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={galleryPage <= 1}
+                        onClick={() => setGalleryPage((p) => Math.max(1, p - 1))}
+                      >
+                        Previous
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={galleryPage * GALLERY_PAGE_SIZE >= (photosQuery.data?.total ?? 0)}
+                        onClick={() => setGalleryPage((p) => p + 1)}
+                      >
+                        Next
+                      </Button>
                     </div>
-                  );
-                })}
-              </div>
+                  </div>
+                )}
+              </>
             )}
           </div>
 
