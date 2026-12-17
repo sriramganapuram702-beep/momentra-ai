@@ -1,5 +1,6 @@
 """Asynchronous photo indexing pipeline and event-scoped AI matching jobs."""
 
+import os
 import threading
 from datetime import datetime, timezone
 from typing import List, Optional
@@ -133,6 +134,9 @@ def enqueue_photo_processing(photo_id: str, background_tasks: Optional[Backgroun
         except Exception as exc:
             logger.warning("Celery dispatch failed, falling back to in-process worker: %s", exc)
 
+    if os.environ.get("VERCEL"):
+        process_photo_job(photo_id)
+        return "inline_serverless"
     if background_tasks is not None:
         background_tasks.add_task(process_photo_job, photo_id)
         return "fastapi_background"

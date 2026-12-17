@@ -1,25 +1,42 @@
 export function getApiBaseUrl(): string {
-  const configured = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+  const configured = (process.env.NEXT_PUBLIC_API_URL ?? "").trim();
+  if (configured === "same-origin" || configured === "/") {
+    return "";
+  }
   if (typeof window !== "undefined") {
+    const host = window.location.hostname;
+    const isPrivateHost =
+      host === "localhost" ||
+      host === "127.0.0.1" ||
+      host.startsWith("192.168.") ||
+      host.startsWith("10.") ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host);
+
+    if (!configured) {
+      return isPrivateHost ? `http://${host}:8000` : "";
+    }
     try {
       const parsed = new URL(configured);
       if (
         (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1") &&
-        window.location.hostname !== "localhost" &&
-        window.location.hostname !== "127.0.0.1"
+        host !== "localhost" &&
+        host !== "127.0.0.1"
       ) {
-        parsed.hostname = window.location.hostname;
-        return parsed.toString().replace(/\/$/, "");
+        if (isPrivateHost) {
+          parsed.hostname = host;
+          return parsed.toString().replace(/\/$/, "");
+        }
+        return "";
       }
     } catch {
       // fall through
     }
   }
-  return configured;
+  return configured || "http://localhost:8000";
 }
 
 export const API_BASE_URL =
-  process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+  process.env.NEXT_PUBLIC_API_URL || "";
 
 export class ApiClientError extends Error {
   status: number;

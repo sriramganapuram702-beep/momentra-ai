@@ -1,5 +1,6 @@
 """Database engine, session management, and declarative base."""
 
+import os
 from typing import Generator
 
 from sqlalchemy import create_engine, event, text
@@ -35,12 +36,13 @@ def _build_engine() -> Engine:
 
         return engine
 
+    is_serverless = bool(os.environ.get("VERCEL"))
     return create_engine(
         url,
-        pool_size=settings.db_pool_size,
-        max_overflow=settings.db_max_overflow,
+        pool_size=3 if is_serverless else settings.db_pool_size,
+        max_overflow=5 if is_serverless else settings.db_max_overflow,
         pool_pre_ping=True,
-        pool_recycle=1800,
+        pool_recycle=300 if is_serverless else 1800,
     )
 
 

@@ -50,9 +50,11 @@ class Settings(BaseSettings):
     celery_result_backend: str = "redis://localhost:6379/1"
 
     # Email OTP
-    email_provider: str = "smtp"  # resend | smtp
+    email_provider: str = "smtp"  # resend | smtp | webhook
     resend_api_key: str = ""
     email_from: str = "MOMENTRA AI <no-reply@momentra.ai>"
+    email_webhook_url: str = ""
+    email_webhook_secret: str = ""
     smtp_host: str = ""
     smtp_port: int = 587
     smtp_user: str = ""

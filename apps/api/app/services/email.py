@@ -64,6 +64,37 @@ class EmailService:
             f"It expires in {expiry_minutes} minutes.\n"
         )
 
+        if settings.email_webhook_url.strip():
+            try:
+                import httpx
+
+                headers = {"Content-Type": "application/json"}
+                if settings.email_webhook_secret.strip():
+                    headers["x-internal-email-secret"] = settings.email_webhook_secret.strip()
+                resp = httpx.post(
+                    settings.email_webhook_url.strip(),
+                    json={
+                        "from": settings.email_from,
+                        "to": recipient_email,
+                        "subject": subject,
+                        "html": html_body,
+                        "text": text_body,
+                    },
+                    headers=headers,
+                    timeout=15.0,
+                )
+                if resp.status_code >= 400:
+                    raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:300]}")
+                logger.info("Sent OTP email via HTTPS relay to %s", recipient_email)
+                return "webhook"
+            except Exception as exc:
+                logger.exception("Webhook email delivery failed for %s: %s", recipient_email, exc)
+                raise AppError(
+                    message=f"Email delivery via HTTPS relay failed: {exc}",
+                    status_code=502,
+                    code="email_delivery_failed",
+                )
+
         use_resend = bool(settings.resend_api_key.strip()) and (
             settings.email_provider == "resend" or not settings.smtp_host.strip()
         )
