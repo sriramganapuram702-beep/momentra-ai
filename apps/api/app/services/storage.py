@@ -45,12 +45,27 @@ class StorageService:
     def _get_s3_client(self):
         if self._s3 is None:
             import boto3
+            from botocore.config import Config
 
             settings = get_settings()
+            cfg_kwargs: dict[str, Any] = {
+                "signature_version": "s3v4",
+                "s3": {"addressing_style": "path"},
+            }
+            try:
+                s3_config = Config(
+                    **cfg_kwargs,
+                    request_checksum_calculation="when_required",
+                    response_checksum_validation="when_required",
+                )
+            except TypeError:
+                s3_config = Config(**cfg_kwargs)
+
             kwargs: dict[str, Any] = {
                 "region_name": settings.s3_region,
                 "aws_access_key_id": settings.aws_access_key_id,
                 "aws_secret_access_key": settings.aws_secret_access_key,
+                "config": s3_config,
             }
             if settings.s3_endpoint_url.strip():
                 kwargs["endpoint_url"] = settings.s3_endpoint_url.strip()
