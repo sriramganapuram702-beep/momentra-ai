@@ -11,6 +11,7 @@ from sqlalchemy import desc, func, select
 from sqlalchemy.orm import Session
 
 from app.api.deps import require_roles
+from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.errors import AppError
 from app.models.events import Event
@@ -18,7 +19,7 @@ from app.models.photos import Photo
 from app.models.saas import ActivityLog, Subscription, SubscriptionPlan
 from app.models.users import PhotographerProfile, User
 from app.services.event_access import assert_event_permission, get_event_or_404
-from app.services.pipeline import enqueue_photo_processing
+from app.services.pipeline import enqueue_photo_processing, process_photo_job
 from app.services.storage import (
     ALLOWED_MIME_TYPES,
     MAX_FILE_SIZE_BYTES,
@@ -394,6 +395,50 @@ def retry_failed_photos(
     for pid in retried_ids:
         enqueue_photo_processing(pid, background_tasks=background_tasks)
     return {"retried_count": len(retried_ids)}
+
+
+@router.post("/events/{event_id}/reindex")
+def reindex_event_photos(
+    event_id: str,
+    force: bool = Query(default=False),
+    limit: int = Query(default=25, ge=1, le=100),
+    user: User = Depends(require_roles("photographer", "super_admin")),
+    db: Session = Depends(get_db),
+):
+    """Upgrade uploaded event photos to the active deep-neural YuNet + SFace face index."""
+    event = get_event_or_404(db, event_id)
+    assert_event_permission(db, event, user, "upload_photos")
+    settings = get_settings()
+
+    filters = [
+        Photo.event_id == event.id,
+        Photo.deleted_at.is_(None),
+        Photo.upload_status == "uploaded",
+    ]
+    if not force:
+        filters.append(Photo.model_version != settings.ai_model_version)
+
+    targets = [
+        row[0]
+        for row in db.execute(select(Photo.id).where(*filters).limit(limit)).all()
+    ]
+    for pid in targets:
+        process_photo_job(pid, force_reindex=True)
+
+    remaining = db.execute(
+        select(func.count(Photo.id)).where(
+            Photo.event_id == event.id,
+            Photo.deleted_at.is_(None),
+            Photo.upload_status == "uploaded",
+            Photo.model_version != settings.ai_model_version,
+        )
+    ).scalar_one()
+
+    return {
+        "reindexed_count": len(targets),
+        "remaining_legacy_count": remaining,
+        "model_version": settings.ai_model_version,
+    }
 
 
 @router.delete("/events/{event_id}/bulk-delete")

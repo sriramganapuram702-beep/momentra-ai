@@ -72,10 +72,10 @@ class Settings(BaseSettings):
     presigned_url_expiry_seconds: int = 900
 
     # AI Engine
-    ai_model_name: str = "insightface-buffalo_l"
-    ai_model_version: str = "1.0.0"
-    ai_similarity_threshold: float = 0.42
-    ai_min_face_size_px: int = 40
+    ai_model_name: str = "opencv-yunet-sface"
+    ai_model_version: str = "2.0.0-sface"
+    ai_similarity_threshold: float = 0.36
+    ai_min_face_size_px: int = 20
     ai_selfie_retention_minutes: int = 5
 
     # Payments

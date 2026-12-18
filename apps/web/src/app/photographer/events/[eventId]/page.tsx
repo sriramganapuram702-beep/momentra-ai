@@ -463,6 +463,35 @@ export default function PhotographerEventWorkspacePage() {
     },
   });
 
+  const reindexMutation = useMutation({
+    mutationFn: async () => {
+      let totalReindexed = 0;
+      let loops = 0;
+      while (loops < 100) {
+        const res = await api.post<{
+          reindexed_count: number;
+          remaining_legacy_count: number;
+        }>(`/api/v1/photos/events/${eventId}/reindex?limit=20`);
+        totalReindexed += res.reindexed_count;
+        loops += 1;
+        if (res.remaining_legacy_count <= 0 || res.reindexed_count === 0) {
+          break;
+        }
+      }
+      if (totalReindexed === 0) {
+        const res = await api.post<{ reindexed_count: number }>(
+          `/api/v1/photos/events/${eventId}/reindex?force=true&limit=25`
+        );
+        totalReindexed += res.reindexed_count;
+      }
+      return totalReindexed;
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["event-proc-status", eventId] });
+      queryClient.invalidateQueries({ queryKey: ["event-photos", eventId] });
+    },
+  });
+
   const bulkDeleteMutation = useMutation({
     mutationFn: (photoIds: string[]) =>
       api.delete(`/api/v1/photos/events/${eventId}/bulk-delete`, {
@@ -604,20 +633,33 @@ export default function PhotographerEventWorkspacePage() {
               <div>
                 <h2 className="font-display text-lg font-bold">Live AI Processing Pipeline</h2>
                 <p className="text-xs text-muted-foreground">
-                  Asynchronous face detection, quality scoring, and 512-D embedding indexing
+                  Multi-scale YuNet + SFace deep neural face detection &amp; group-photo matching
                 </p>
               </div>
-              {(proc?.failed ?? 0) > 0 && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => retryMutation.mutate()}
-                  disabled={retryMutation.isPending}
-                >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                  Retry Failed ({proc?.failed})
-                </Button>
-              )}
+              <div className="flex flex-wrap items-center gap-2">
+                {(proc?.total_uploaded ?? 0) > 0 && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => reindexMutation.mutate()}
+                    disabled={reindexMutation.isPending}
+                  >
+                    <ScanFace className="h-3.5 w-3.5" />
+                    {reindexMutation.isPending ? "Re-Indexing Faces..." : "Re-Index Group Faces"}
+                  </Button>
+                )}
+                {(proc?.failed ?? 0) > 0 && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => retryMutation.mutate()}
+                    disabled={retryMutation.isPending}
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    Retry Failed ({proc?.failed})
+                  </Button>
+                )}
+              </div>
             </div>
 
             <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-5">

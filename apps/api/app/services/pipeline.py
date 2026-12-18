@@ -18,14 +18,14 @@ from app.services.storage import storage_service, validate_and_inspect_image
 from app.services.vision import classify_confidence, cosine_similarity, vision_engine
 
 
-def process_photo_job(photo_id: str) -> None:
+def process_photo_job(photo_id: str, force_reindex: bool = False) -> None:
     """Process a single uploaded photo: validate, thumbnail, detect faces, store embeddings."""
     settings = get_settings()
     with SessionLocal() as db:
         photo = db.execute(select(Photo).where(Photo.id == photo_id)).scalar_one_or_none()
         if photo is None or photo.deleted_at is not None:
             return
-        if photo.processing_status == "completed":
+        if not force_reindex and photo.processing_status == "completed" and photo.model_version == settings.ai_model_version:
             return  # Duplicate processing prevention
 
         photo.processing_status = "processing"
@@ -41,7 +41,7 @@ def process_photo_job(photo_id: str) -> None:
 
             faces, img_quality, tags = vision_engine.detect_and_embed(raw_bytes)
 
-            # Clear any stale face records from a prior failed/retried attempt
+            # Clear any stale face records from a prior failed/retried/older-model attempt
             existing_faces = db.execute(
                 select(FaceRecord).where(FaceRecord.photo_id == photo.id)
             ).scalars().all()
@@ -56,7 +56,9 @@ def process_photo_job(photo_id: str) -> None:
                     bbox_json=face.bbox,
                     detection_confidence=face.detection_confidence,
                     quality_score=face.quality_score,
-                    is_eligible_for_matching=face.quality_score >= 0.12,
+                    is_eligible_for_matching=(
+                        face.detection_confidence >= 0.50 and face.quality_score >= 0.08
+                    ),
                     model_version=settings.ai_model_version,
                 )
                 db.add(fr)
@@ -173,9 +175,26 @@ def run_attendee_search_sync(search_session_id: str, selfie_bytes: bytes) -> Non
             db.commit()
 
             threshold = session.threshold_used or settings.ai_similarity_threshold
-            review_floor = max(0.25, threshold - 0.08)
+            review_floor = max(0.28, threshold - 0.06)
 
-            # Event-isolated search across eligible embeddings for THIS event only
+            # Seamlessly upgrade any legacy-model photos in this event before vector matching
+            stale_photo_ids = [
+                row[0]
+                for row in db.execute(
+                    select(Photo.id)
+                    .where(
+                        Photo.event_id == session.event_id,
+                        Photo.deleted_at.is_(None),
+                        Photo.upload_status == "uploaded",
+                        Photo.model_version != settings.ai_model_version,
+                    )
+                    .limit(20)
+                ).all()
+            ]
+            for stale_pid in stale_photo_ids:
+                process_photo_job(stale_pid, force_reindex=True)
+
+            # Event-isolated search across eligible embeddings for THIS event & model version
             best_by_photo: dict[str, tuple[float, str]] = {}
             total_candidates = 0
             pgvector_succeeded = False
@@ -189,9 +208,12 @@ def run_attendee_search_sync(search_session_id: str, selfie_bytes: bytes) -> Non
                             FaceEmbedding.face_record_id,
                             (1 - FaceEmbedding.embedding.cosine_distance(query_vec)).label("sim"),
                         )
-                        .where(FaceEmbedding.event_id == session.event_id)
+                        .where(
+                            FaceEmbedding.event_id == session.event_id,
+                            FaceEmbedding.model_version == settings.ai_model_version,
+                        )
                         .order_by(FaceEmbedding.embedding.cosine_distance(query_vec))
-                        .limit(500)
+                        .limit(1000)
                     ).all()
                     pgvector_succeeded = True
                     total_candidates = len(rows)
@@ -207,7 +229,10 @@ def run_attendee_search_sync(search_session_id: str, selfie_bytes: bytes) -> Non
 
             if not pgvector_succeeded:
                 embeddings = db.execute(
-                    select(FaceEmbedding).where(FaceEmbedding.event_id == session.event_id)
+                    select(FaceEmbedding).where(
+                        FaceEmbedding.event_id == session.event_id,
+                        FaceEmbedding.model_version == settings.ai_model_version,
+                    )
                 ).scalars().all()
                 total_candidates = len(embeddings)
                 for emb in embeddings:
