@@ -235,7 +235,9 @@ def validate_event_code(
     _user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    code = payload.event_code.strip()
+    raw_code = payload.event_code.strip()
+    m = re.search(r"MOM-[A-Z0-9]{4}-[A-Z0-9]{4}", raw_code, re.IGNORECASE)
+    code = m.group(0).upper() if m else raw_code
     event = db.execute(
         select(Event).where(
             Event.deleted_at.is_(None),

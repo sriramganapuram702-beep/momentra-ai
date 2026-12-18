@@ -24,7 +24,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AccountMenu } from "@/components/layout/account-menu";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -109,6 +109,8 @@ export default function PhotographerDashboardPage() {
   const [newCategory, setNewCategory] = useState("weddings");
   const [newLocation, setNewLocation] = useState("");
   const [newDescription, setNewDescription] = useState("");
+  const [newEventDate, setNewEventDate] = useState("");
+  const [newExpiresAt, setNewExpiresAt] = useState("");
   const [newAccessMode, setNewAccessMode] = useState("public_code");
   const [newPasscode, setNewPasscode] = useState("");
   const [newWatermark, setNewWatermark] = useState(false);
@@ -119,6 +121,18 @@ export default function PhotographerDashboardPage() {
   const [brandColor, setBrandColor] = useState("#6366F1");
   const [brandingSaved, setBrandingSaved] = useState(false);
   const [billingMessage, setBillingMessage] = useState<string | null>(null);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+
+  useEffect(() => {
+    if (user?.full_name) setProfileFullName(user.full_name);
+    if (auth?.photographer_profile) {
+      if (auth.photographer_profile.studio_name) setStudioName(auth.photographer_profile.studio_name);
+      if (auth.photographer_profile.watermark_text) setWatermarkText(auth.photographer_profile.watermark_text);
+      if (auth.photographer_profile.brand_primary_color) setBrandColor(auth.photographer_profile.brand_primary_color);
+      if (auth.photographer_profile.bio) setProfileBio(auth.photographer_profile.bio);
+      if (auth.photographer_profile.website_url) setProfileWebsite(auth.photographer_profile.website_url);
+    }
+  }, [user?.full_name, auth?.photographer_profile]);
 
   const dashboardQuery = useQuery({
     queryKey: ["photographer-dashboard"],
@@ -157,6 +171,38 @@ export default function PhotographerDashboardPage() {
     enabled: tab === "billing",
   });
 
+  const billingQuery = useQuery({
+    queryKey: ["photographer-billing"],
+    queryFn: () =>
+      api.get<{
+        payments: Array<{
+          id: string;
+          provider: string;
+          provider_payment_id: string;
+          amount_cents: number;
+          currency: string;
+          status: string;
+          created_at: string;
+        }>;
+      }>("/api/v1/photographers/billing"),
+    enabled: !!user && tab === "billing",
+  });
+
+  const notificationsQuery = useQuery({
+    queryKey: ["photographer-notifications"],
+    queryFn: () =>
+      api.get<{
+        notifications: Array<{
+          id: string;
+          title: string;
+          message: string;
+          is_read: boolean;
+          created_at: string;
+        }>;
+      }>("/api/v1/photographers/notifications"),
+    enabled: !!user && notificationsOpen,
+  });
+
   const createEventMutation = useMutation({
     mutationFn: () =>
       api.post<EventItem>("/api/v1/events", {
@@ -164,6 +210,8 @@ export default function PhotographerDashboardPage() {
         category: newCategory,
         location: newLocation || undefined,
         description: newDescription || undefined,
+        event_date: newEventDate ? new Date(newEventDate).toISOString() : undefined,
+        expires_at: newExpiresAt ? new Date(newExpiresAt).toISOString() : undefined,
         access_mode: newAccessMode,
         access_passcode: newAccessMode === "passcode" ? newPasscode : undefined,
         watermark_enabled: newWatermark,
@@ -173,6 +221,8 @@ export default function PhotographerDashboardPage() {
       setNewTitle("");
       setNewDescription("");
       setNewLocation("");
+      setNewEventDate("");
+      setNewExpiresAt("");
       setNewPasscode("");
       setCreateError(null);
       queryClient.invalidateQueries({ queryKey: ["photographer-events"] });
@@ -331,9 +381,60 @@ export default function PhotographerDashboardPage() {
             <Badge variant="outline" className="hidden sm:inline-flex">
               {auth?.subscription?.plan.name ?? "Free"} Plan
             </Badge>
-            <Button variant="ghost" size="icon" aria-label="Notifications">
-              <Bell className="h-4 w-4" />
-            </Button>
+            <div className="relative">
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label="Notifications"
+                onClick={() => setNotificationsOpen((prev) => !prev)}
+              >
+                <Bell className="h-4 w-4" />
+                {(metrics?.unread_notifications ?? 0) > 0 && (
+                  <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-primary" />
+                )}
+              </Button>
+              {notificationsOpen && (
+                <div className="absolute right-0 mt-2 w-80 rounded-2xl border border-border bg-card p-3 shadow-2xl">
+                  <div className="mb-2 flex items-center justify-between text-xs font-semibold">
+                    <span>Notifications</span>
+                    <button
+                      type="button"
+                      onClick={() => setNotificationsOpen(false)}
+                      className="text-muted-foreground hover:text-foreground"
+                    >
+                      Close
+                    </button>
+                  </div>
+                  {(notificationsQuery.data?.notifications ?? []).length === 0 ? (
+                    <p className="py-4 text-center text-xs text-muted-foreground">
+                      No studio notifications yet.
+                    </p>
+                  ) : (
+                    <div className="max-h-64 space-y-2 overflow-y-auto text-xs">
+                      {(notificationsQuery.data?.notifications ?? []).map((n) => (
+                        <button
+                          key={n.id}
+                          type="button"
+                          onClick={async () => {
+                            if (!n.is_read) {
+                              await api.post(`/api/v1/photographers/notifications/${n.id}/read`);
+                              queryClient.invalidateQueries({ queryKey: ["photographer-notifications"] });
+                              queryClient.invalidateQueries({ queryKey: ["photographer-dashboard"] });
+                            }
+                          }}
+                          className={`w-full rounded-xl border px-3 py-2 text-left transition-colors ${
+                            n.is_read ? "border-border/50 opacity-75" : "border-primary/40 bg-primary/5"
+                          }`}
+                        >
+                          <div className="font-semibold">{n.title}</div>
+                          <div className="mt-0.5 text-muted-foreground">{n.message}</div>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
             <ThemeToggle />
             <AccountMenu onProfileClick={() => setTab("profile")} />
             <Button variant="accent" size="sm" onClick={() => setShowCreateModal(true)}>
@@ -504,7 +605,15 @@ export default function PhotographerDashboardPage() {
                             variant="ghost"
                             size="icon"
                             aria-label="Delete event"
-                            onClick={() => deleteEventMutation.mutate(ev.id)}
+                            onClick={() => {
+                              if (
+                                window.confirm(
+                                  `Archive and remove "${ev.title}" (${ev.public_code}) from your active events?`
+                                )
+                              ) {
+                                deleteEventMutation.mutate(ev.id);
+                              }
+                            }}
                           >
                             <Trash2 className="h-4 w-4 text-destructive" />
                           </Button>
@@ -561,18 +670,30 @@ export default function PhotographerDashboardPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border/60">
-                    {(analyticsQuery.data?.events_analytics ?? []).map((row) => (
-                      <tr key={row.event_id}>
-                        <td className="py-3 pr-4 font-medium">{row.title}</td>
-                        <td className="py-3 pr-4 font-mono text-xs">{row.public_code}</td>
-                        <td className="py-3 pr-4">{row.photos}</td>
-                        <td className="py-3 pr-4">{row.processed_photos}</td>
-                        <td className="py-3 pr-4">{row.faces}</td>
-                        <td className="py-3 pr-4">{row.attendees_joined}</td>
-                        <td className="py-3 pr-4">{row.searches}</td>
-                        <td className="py-3">{row.downloads}</td>
-                      </tr>
-                    ))}
+                    {(analyticsQuery.data?.events_analytics ?? []).map((row) => {
+                      const maxPhotos = Math.max(
+                        1,
+                        ...(analyticsQuery.data?.events_analytics ?? []).map((r) => r.photos)
+                      );
+                      const pct = Math.round((row.photos / maxPhotos) * 100);
+                      return (
+                        <tr key={row.event_id}>
+                          <td className="py-3 pr-4 font-medium">
+                            <div>{row.title}</div>
+                            <div className="mt-1 h-1.5 w-28 overflow-hidden rounded-full bg-secondary">
+                              <div className="h-full bg-primary" style={{ width: `${pct}%` }} />
+                            </div>
+                          </td>
+                          <td className="py-3 pr-4 font-mono text-xs">{row.public_code}</td>
+                          <td className="py-3 pr-4">{row.photos}</td>
+                          <td className="py-3 pr-4">{row.processed_photos}</td>
+                          <td className="py-3 pr-4">{row.faces}</td>
+                          <td className="py-3 pr-4">{row.attendees_joined}</td>
+                          <td className="py-3 pr-4">{row.searches}</td>
+                          <td className="py-3">{row.downloads}</td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -589,7 +710,7 @@ export default function PhotographerDashboardPage() {
                 <div>
                   <label className="mb-1.5 block text-sm font-medium">Studio Name</label>
                   <Input
-                    defaultValue={auth?.photographer_profile?.studio_name ?? ""}
+                    value={studioName}
                     onChange={(e) => setStudioName(e.target.value)}
                   />
                 </div>
@@ -597,7 +718,7 @@ export default function PhotographerDashboardPage() {
                   <label className="mb-1.5 block text-sm font-medium">Default Watermark Text</label>
                   <Input
                     placeholder="e.g. LUMINA STUDIO"
-                    defaultValue={auth?.photographer_profile?.watermark_text ?? ""}
+                    value={watermarkText}
                     onChange={(e) => setWatermarkText(e.target.value)}
                   />
                 </div>
@@ -605,7 +726,7 @@ export default function PhotographerDashboardPage() {
                   <label className="mb-1.5 block text-sm font-medium">Brand Accent Color</label>
                   <Input
                     type="color"
-                    defaultValue={auth?.photographer_profile?.brand_primary_color ?? "#6366F1"}
+                    value={brandColor}
                     onChange={(e) => setBrandColor(e.target.value)}
                     className="h-11 w-24 p-1"
                   />
@@ -672,6 +793,7 @@ export default function PhotographerDashboardPage() {
                               window.location.href = res.checkout_url;
                             } else if (res.activated) {
                               queryClient.invalidateQueries({ queryKey: ["auth-me"] });
+                              queryClient.invalidateQueries({ queryKey: ["photographer-billing"] });
                               setBillingMessage(`Switched to ${p.name} plan.`);
                             }
                           } catch (err) {
@@ -689,6 +811,38 @@ export default function PhotographerDashboardPage() {
                   );
                 })}
               </div>
+
+              <Card className="p-6">
+                <h3 className="font-display text-base font-bold">Billing &amp; Payment History</h3>
+                {(billingQuery.data?.payments ?? []).length === 0 ? (
+                  <p className="mt-2 text-xs text-muted-foreground">
+                    No paid billing transactions recorded yet.
+                  </p>
+                ) : (
+                  <div className="mt-3 overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="border-b border-border text-muted-foreground">
+                        <tr>
+                          <th className="py-2 pr-4">Date</th>
+                          <th className="py-2 pr-4">Provider</th>
+                          <th className="py-2 pr-4">Amount</th>
+                          <th className="py-2">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-border/50">
+                        {(billingQuery.data?.payments ?? []).map((pay) => (
+                          <tr key={pay.id}>
+                            <td className="py-2 pr-4">{new Date(pay.created_at).toLocaleDateString()}</td>
+                            <td className="py-2 pr-4 capitalize">{pay.provider}</td>
+                            <td className="py-2 pr-4">{formatCurrency(pay.amount_cents, pay.currency)}</td>
+                            <td className="py-2 capitalize">{pay.status}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </Card>
             </div>
           )}
 
@@ -718,7 +872,7 @@ export default function PhotographerDashboardPage() {
                   <div>
                     <label className="mb-1.5 block text-xs font-medium">Full Name</label>
                     <Input
-                      defaultValue={user.full_name ?? ""}
+                      value={profileFullName}
                       placeholder="Your name"
                       onChange={(e) => setProfileFullName(e.target.value)}
                     />
@@ -726,7 +880,7 @@ export default function PhotographerDashboardPage() {
                   <div>
                     <label className="mb-1.5 block text-xs font-medium">Studio Name</label>
                     <Input
-                      defaultValue={auth?.photographer_profile?.studio_name ?? ""}
+                      value={studioName}
                       placeholder="Studio name"
                       onChange={(e) => setStudioName(e.target.value)}
                     />
@@ -736,7 +890,7 @@ export default function PhotographerDashboardPage() {
                 <div>
                   <label className="mb-1.5 block text-xs font-medium">Website URL</label>
                   <Input
-                    defaultValue={auth?.photographer_profile?.website_url ?? ""}
+                    value={profileWebsite}
                     placeholder="https://yourstudio.com"
                     onChange={(e) => setProfileWebsite(e.target.value)}
                   />
@@ -746,7 +900,7 @@ export default function PhotographerDashboardPage() {
                   <label className="mb-1.5 block text-xs font-medium">Studio Bio</label>
                   <textarea
                     rows={3}
-                    defaultValue={auth?.photographer_profile?.bio ?? ""}
+                    value={profileBio}
                     placeholder="Tell clients about your photography style..."
                     onChange={(e) => setProfileBio(e.target.value)}
                     className="w-full rounded-xl border border-input bg-background/80 px-3.5 py-2 text-sm"
@@ -825,6 +979,9 @@ export default function PhotographerDashboardPage() {
                     variant="destructive"
                     className="w-full"
                     onClick={async () => {
+                      if (!window.confirm("Permanently delete your studio account and all events? This cannot be undone.")) {
+                        return;
+                      }
                       await api.delete("/api/v1/auth/account");
                       await queryClient.invalidateQueries({ queryKey: ["auth-me"] });
                       router.push("/");
@@ -959,6 +1116,24 @@ export default function PhotographerDashboardPage() {
                     />
                   </div>
                 )}
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-medium">Event Date (Optional)</label>
+                  <Input
+                    type="date"
+                    value={newEventDate}
+                    onChange={(e) => setNewEventDate(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium">Gallery Expiry Date (Optional)</label>
+                  <Input
+                    type="date"
+                    value={newExpiresAt}
+                    onChange={(e) => setNewExpiresAt(e.target.value)}
+                  />
+                </div>
               </div>
               <div>
                 <label className="mb-1 block text-xs font-medium">Description</label>

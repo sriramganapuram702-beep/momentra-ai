@@ -1,11 +1,14 @@
 """Attendee event discovery, consent management, selfie AI matching, gallery, favorites, and downloads."""
 
 import io
+import re
+import tempfile
 import zipfile
 from datetime import datetime, timezone
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, File, Query, Request, Response, UploadFile, status
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import desc, func, or_, select
 from sqlalchemy.orm import Session
@@ -124,7 +127,9 @@ def join_event(
     user: User = Depends(require_roles("attendee", "super_admin")),
     db: Session = Depends(get_db),
 ):
-    code = payload.event_code.strip()
+    raw_code = payload.event_code.strip()
+    m = re.search(r"MOM-[A-Z0-9]{4}-[A-Z0-9]{4}", raw_code, re.IGNORECASE)
+    code = m.group(0).upper() if m else raw_code
     event = db.execute(
         select(Event).where(
             Event.deleted_at.is_(None),
@@ -394,6 +399,14 @@ async def search_with_selfie(
         )
 
     mime = (selfie.content_type or "").lower().strip()
+    if mime not in ALLOWED_MIME_TYPES:
+        fname = (selfie.filename or "").lower()
+        if fname.endswith((".jpg", ".jpeg")):
+            mime = "image/jpeg"
+        elif fname.endswith(".png"):
+            mime = "image/png"
+        elif fname.endswith(".webp"):
+            mime = "image/webp"
     if mime not in ALLOWED_MIME_TYPES:
         raise AppError("Selfie must be JPG, PNG, or WebP.", status_code=400, code="unsupported_media_type")
 
@@ -812,9 +825,9 @@ def download_zip_archive(
         else None
     )
 
-    zip_buf = io.BytesIO()
+    spool = tempfile.SpooledTemporaryFile(max_size=16 * 1024 * 1024)
     used_names: dict[str, int] = {}
-    with zipfile.ZipFile(zip_buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+    with zipfile.ZipFile(spool, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
         for p in photos:
             data = storage_service.get_bytes(p.storage_key)
             if event.watermark_enabled and user.role == "attendee":
@@ -829,6 +842,7 @@ def download_zip_archive(
                 used_names[name] = 0
             zf.writestr(name, data)
 
+    spool.seek(0)
     db.add(
         Download(
             user_id=user.id,
@@ -842,8 +856,18 @@ def download_zip_archive(
     event.total_downloads += len(photos)
     db.commit()
 
-    return Response(
-        content=zip_buf.getvalue(),
+    def _stream_spool():
+        try:
+            while True:
+                chunk = spool.read(256 * 1024)
+                if not chunk:
+                    break
+                yield chunk
+        finally:
+            spool.close()
+
+    return StreamingResponse(
+        _stream_spool(),
         media_type="application/zip",
         headers={"Content-Disposition": f'attachment; filename="{event.public_code}-photos.zip"'},
     )

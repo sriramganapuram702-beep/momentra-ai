@@ -37,6 +37,15 @@ export function OtpAuthCard({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [resolvedRedirect, setResolvedRedirect] = useState(redirectTo);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const rawNext = new URLSearchParams(window.location.search).get("next");
+    if (rawNext && rawNext.startsWith("/") && !rawNext.startsWith("//") && !rawNext.includes("\\")) {
+      setResolvedRedirect(rawNext);
+    }
+  }, [redirectTo]);
 
   useEffect(() => {
     if (cooldown <= 0) return;
@@ -93,7 +102,7 @@ export function OtpAuthCard({
         studio_name: purpose === "photographer_auth" && studioName.trim() ? studioName.trim() : undefined,
       });
       await queryClient.invalidateQueries({ queryKey: ["auth-me"] });
-      router.push(redirectTo);
+      router.push(resolvedRedirect);
     } catch (err) {
       setError(err instanceof ApiClientError ? err.message : "Verification failed.");
     } finally {

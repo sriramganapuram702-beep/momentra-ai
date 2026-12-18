@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Copy,
   Download,
+  Edit3,
   FolderPlus,
   Loader2,
   QrCode,
@@ -14,6 +15,7 @@ import {
   Trash2,
   UploadCloud,
   UserPlus,
+  X,
   XCircle,
 } from "lucide-react";
 import Link from "next/link";
@@ -147,6 +149,12 @@ export default function PhotographerEventWorkspacePage() {
   const [copiedCode, setCopiedCode] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [selectedPhotoIds, setSelectedPhotoIds] = useState<string[]>([]);
+  const [lightboxPhoto, setLightboxPhoto] = useState<PhotoItem | null>(null);
+  const [editOpen, setEditOpen] = useState(false);
+  const [editTitle, setEditTitle] = useState("");
+  const [editLocation, setEditLocation] = useState("");
+  const [editDescription, setEditDescription] = useState("");
+  const [editWatermarkText, setEditWatermarkText] = useState("");
 
   const cancelRequestedRef = useRef(false);
   const abortControllerRef = useRef<AbortController | null>(null);
@@ -882,7 +890,8 @@ export default function PhotographerEventWorkspacePage() {
                         <img
                           src={p.thumbnail_url}
                           alt={p.original_filename}
-                          className="aspect-square w-full object-cover"
+                          onClick={() => setLightboxPhoto(p)}
+                          className="aspect-square w-full cursor-pointer object-cover transition-transform hover:scale-[1.02]"
                         />
                         <div className="absolute left-2 top-2">
                           <input
@@ -1069,25 +1078,147 @@ export default function PhotographerEventWorkspacePage() {
                     }
                   />
                 </label>
-                <div className="flex items-center justify-between pt-1">
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                   <span className="text-muted-foreground">Status: {event.status}</span>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() =>
-                      updateEventMutation.mutate({
-                        status: event.status === "archived" ? "active" : "archived",
-                      })
-                    }
-                  >
-                    {event.status === "archived" ? "Reactivate Event" : "Archive Event"}
-                  </Button>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => {
+                        setEditTitle(event.title);
+                        setEditLocation(event.location ?? "");
+                        setEditDescription(event.description ?? "");
+                        setEditWatermarkText("");
+                        setEditOpen(true);
+                      }}
+                    >
+                      <Edit3 className="h-3.5 w-3.5" />
+                      Edit Details
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() =>
+                        updateEventMutation.mutate({
+                          status: event.status === "archived" ? "active" : "archived",
+                        })
+                      }
+                    >
+                      {event.status === "archived" ? "Reactivate Event" : "Archive Event"}
+                    </Button>
+                  </div>
                 </div>
               </div>
             </Card>
           </div>
         </div>
       </main>
+
+      {lightboxPhoto && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 p-4">
+          <div className="relative w-full max-w-4xl space-y-3">
+            <div className="flex items-center justify-between text-white">
+              <div className="truncate pr-4 text-sm font-medium">
+                {lightboxPhoto.original_filename} &bull; {lightboxPhoto.faces_detected_count} face(s)
+              </div>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="text-white"
+                onClick={() => setLightboxPhoto(null)}
+              >
+                <X className="h-5 w-5" />
+              </Button>
+            </div>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={lightboxPhoto.original_url || lightboxPhoto.thumbnail_url}
+              alt={lightboxPhoto.original_filename}
+              className="max-h-[75vh] w-full rounded-2xl object-contain"
+            />
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300">
+              <div className="flex flex-wrap items-center gap-2">
+                <span>Status: {lightboxPhoto.processing_status}</span>
+                {lightboxPhoto.quality_score !== null && (
+                  <span>&bull; Quality: {Math.round(lightboxPhoto.quality_score * 100)}%</span>
+                )}
+                {lightboxPhoto.ai_tags.map((t) => (
+                  <Badge key={t} variant="secondary">
+                    {t}
+                  </Badge>
+                ))}
+              </div>
+              <a
+                href={lightboxPhoto.original_url}
+                download={lightboxPhoto.original_filename}
+                target="_blank"
+                rel="noreferrer"
+              >
+                <Button variant="accent" size="sm">
+                  <Download className="h-4 w-4" />
+                  Download Original
+                </Button>
+              </a>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {editOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <Card className="w-full max-w-md space-y-4 p-6">
+            <div className="flex items-center justify-between">
+              <h2 className="font-display text-lg font-bold">Edit Event Details</h2>
+              <Button variant="ghost" size="icon" onClick={() => setEditOpen(false)}>
+                <X className="h-4 w-4" />
+              </Button>
+            </div>
+            <div className="space-y-3 text-xs">
+              <div>
+                <label className="mb-1 block font-medium">Event Name</label>
+                <Input value={editTitle} onChange={(e) => setEditTitle(e.target.value)} />
+              </div>
+              <div>
+                <label className="mb-1 block font-medium">Location</label>
+                <Input value={editLocation} onChange={(e) => setEditLocation(e.target.value)} />
+              </div>
+              <div>
+                <label className="mb-1 block font-medium">Description</label>
+                <Input value={editDescription} onChange={(e) => setEditDescription(e.target.value)} />
+              </div>
+              <div>
+                <label className="mb-1 block font-medium">Watermark Text Override (Optional)</label>
+                <Input
+                  placeholder="Overrides default studio watermark"
+                  value={editWatermarkText}
+                  onChange={(e) => setEditWatermarkText(e.target.value)}
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button variant="ghost" size="sm" onClick={() => setEditOpen(false)}>
+                Cancel
+              </Button>
+              <Button
+                variant="accent"
+                size="sm"
+                disabled={updateEventMutation.isPending || editTitle.trim().length < 2}
+                onClick={async () => {
+                  await updateEventMutation.mutateAsync({
+                    title: editTitle.trim(),
+                    location: editLocation.trim() || undefined,
+                    description: editDescription.trim() || undefined,
+                    watermark_text_override: editWatermarkText.trim() || undefined,
+                  });
+                  setEditOpen(false);
+                }}
+              >
+                {updateEventMutation.isPending ? "Saving..." : "Save Changes"}
+              </Button>
+            </div>
+          </Card>
+        </div>
+      )}
     </div>
   );
 }

@@ -14,6 +14,7 @@ import {
   ShieldCheck,
   Upload,
   UserCheck,
+  X,
 } from "lucide-react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
@@ -75,6 +76,16 @@ export default function AttendeeEventDiscoveryPage() {
   const [matches, setMatches] = useState<SearchMatch[] | null>(null);
   const [purgedAt, setPurgedAt] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [browsePage, setBrowsePage] = useState(1);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [lightboxItem, setLightboxItem] = useState<{
+    photo_id: string;
+    search_result_id?: string;
+    original_filename: string;
+    preview_url: string;
+    download_url: string;
+    is_favorite: boolean;
+  } | null>(null);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -194,10 +205,12 @@ export default function AttendeeEventDiscoveryPage() {
   };
 
   const nonBiometricBrowseQuery = useQuery({
-    queryKey: ["non-biometric-browse", eventData?.id],
+    queryKey: ["non-biometric-browse", eventData?.id, browsePage],
     queryFn: () =>
       api.get<{
         total: number;
+        page: number;
+        page_size: number;
         photos: Array<{
           photo_id: string;
           original_filename: string;
@@ -205,7 +218,7 @@ export default function AttendeeEventDiscoveryPage() {
           thumbnail_url: string;
           download_url: string;
         }>;
-      }>(`/api/v1/attendees/events/${eventData!.id}/browse?page=1&page_size=60`),
+      }>(`/api/v1/attendees/events/${eventData!.id}/browse?page=${browsePage}&page_size=60`),
     enabled: !!eventData && consentMode === "minor_browse",
   });
 
@@ -228,6 +241,7 @@ export default function AttendeeEventDiscoveryPage() {
 
   const handleDownloadZip = async () => {
     if (!eventData || selectedIds.length === 0) return;
+    setDownloadError(null);
     const resp = await fetch(
       `${getApiBaseUrl()}/api/v1/attendees/events/${eventData.id}/download-zip`,
       {
@@ -237,7 +251,10 @@ export default function AttendeeEventDiscoveryPage() {
         body: JSON.stringify({ photo_ids: selectedIds }),
       }
     );
-    if (!resp.ok) return;
+    if (!resp.ok) {
+      setDownloadError("Unable to create ZIP archive. Please try fewer photos or retry.");
+      return;
+    }
     const blob = await resp.blob();
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -264,7 +281,10 @@ export default function AttendeeEventDiscoveryPage() {
           <p className="mt-2 text-sm text-muted-foreground">
             Authenticate with a 6-digit email OTP first to unlock event discovery.
           </p>
-          <Link href="/auth/attendee" className="mt-6 block">
+          <Link
+            href={`/auth/attendee?next=${encodeURIComponent(`/attendee/events/${eventCode}`)}`}
+            className="mt-6 block"
+          >
             <Button variant="accent" className="w-full">
               Verify Email OTP
             </Button>
@@ -478,11 +498,10 @@ export default function AttendeeEventDiscoveryPage() {
 
                       <label className="flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-border px-4 py-2.5 text-sm font-medium hover:bg-secondary/60">
                         <Upload className="h-4 w-4" />
-                        Upload Selfie Photo Instead
+                        Upload Selfie From Gallery
                         <input
                           type="file"
                           accept="image/jpeg,image/png,image/webp"
-                          capture="user"
                           className="hidden"
                           onChange={(e) => {
                             const f = e.target.files?.[0];
@@ -551,6 +570,12 @@ export default function AttendeeEventDiscoveryPage() {
                       )}
                     </div>
 
+                    {downloadError && (
+                      <div className="rounded-xl border border-destructive/40 bg-destructive/10 px-4 py-2.5 text-xs text-destructive">
+                        {downloadError}
+                      </div>
+                    )}
+
                     {matches.length === 0 ? (
                       <Card className="p-8 text-center text-sm text-muted-foreground">
                         No strong matches were found in this event yet. Try retaking your selfie in brighter frontal lighting or check back once all photos finish indexing.
@@ -566,7 +591,17 @@ export default function AttendeeEventDiscoveryPage() {
                                 <img
                                   src={m.thumbnail_url}
                                   alt={m.original_filename}
-                                  className="aspect-square w-full object-cover"
+                                  onClick={() =>
+                                    setLightboxItem({
+                                      photo_id: m.photo_id,
+                                      search_result_id: m.search_result_id,
+                                      original_filename: m.original_filename,
+                                      preview_url: m.thumbnail_url,
+                                      download_url: m.download_url,
+                                      is_favorite: m.is_favorite,
+                                    })
+                                  }
+                                  className="aspect-square w-full cursor-pointer object-cover transition-transform hover:scale-[1.02]"
                                 />
                                 <input
                                   type="checkbox"
@@ -615,7 +650,7 @@ export default function AttendeeEventDiscoveryPage() {
                                     <Flag className="h-3.5 w-3.5 text-muted-foreground hover:text-amber-400" />
                                   </button>
                                   {eventData.allow_downloads && (
-                                    <a href={m.download_url}>
+                                    <a href={m.download_url} download={m.original_filename} target="_blank" rel="noreferrer">
                                       <Download className="h-4 w-4 text-muted-foreground hover:text-foreground" />
                                     </a>
                                   )}
@@ -653,12 +688,21 @@ export default function AttendeeEventDiscoveryPage() {
                       <img
                         src={p.thumbnail_url}
                         alt={p.original_filename}
-                        className="aspect-square w-full object-cover"
+                        onClick={() =>
+                          setLightboxItem({
+                            photo_id: p.photo_id,
+                            original_filename: p.original_filename,
+                            preview_url: p.thumbnail_url,
+                            download_url: p.download_url,
+                            is_favorite: p.is_favorite,
+                          })
+                        }
+                        className="aspect-square w-full cursor-pointer object-cover"
                       />
                       <div className="flex items-center justify-between p-2.5 text-xs">
                         <span className="truncate text-muted-foreground">{p.original_filename}</span>
                         {eventData.allow_downloads && (
-                          <a href={p.download_url}>
+                          <a href={p.download_url} download={p.original_filename} target="_blank" rel="noreferrer">
                             <Download className="h-4 w-4" />
                           </a>
                         )}
@@ -666,11 +710,121 @@ export default function AttendeeEventDiscoveryPage() {
                     </Card>
                   ))}
                 </div>
+
+                {(nonBiometricBrowseQuery.data?.total ?? 0) > 60 && (
+                  <div className="flex items-center justify-between pt-2 text-xs text-muted-foreground">
+                    <span>
+                      Page {browsePage} of{" "}
+                      {Math.max(1, Math.ceil((nonBiometricBrowseQuery.data?.total ?? 0) / 60))}
+                    </span>
+                    <div className="flex gap-2">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={browsePage <= 1}
+                        onClick={() => setBrowsePage((p) => Math.max(1, p - 1))}
+                      >
+                        Previous
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={browsePage * 60 >= (nonBiometricBrowseQuery.data?.total ?? 0)}
+                        onClick={() => setBrowsePage((p) => p + 1)}
+                      >
+                        Next
+                      </Button>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </>
         )}
       </main>
+
+      {/* Full-Screen Photo Preview Lightbox */}
+      {lightboxItem && eventData && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 p-4">
+          <div className="relative w-full max-w-3xl space-y-3">
+            <div className="flex items-center justify-between text-white">
+              <span className="truncate pr-4 text-sm font-medium">{lightboxItem.original_filename}</span>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="text-white"
+                onClick={() => setLightboxItem(null)}
+              >
+                <X className="h-5 w-5" />
+              </Button>
+            </div>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={lightboxItem.preview_url}
+              alt={lightboxItem.original_filename}
+              className="max-h-[72vh] w-full rounded-2xl object-contain"
+            />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="border-white/20 text-white hover:bg-white/10"
+                  onClick={() => {
+                    favMutation.mutate({
+                      photoId: lightboxItem.photo_id,
+                      isFav: lightboxItem.is_favorite,
+                    });
+                    setLightboxItem((prev) =>
+                      prev ? { ...prev, is_favorite: !prev.is_favorite } : null
+                    );
+                  }}
+                >
+                  <Heart
+                    className={`h-3.5 w-3.5 ${
+                      lightboxItem.is_favorite ? "fill-rose-500 text-rose-500" : ""
+                    }`}
+                  />
+                  {lightboxItem.is_favorite ? "Favorited" : "Favorite"}
+                </Button>
+                {lightboxItem.search_result_id && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="border-white/20 text-white hover:bg-white/10"
+                    onClick={async () => {
+                      await api.post(
+                        `/api/v1/attendees/results/${lightboxItem.search_result_id}/report-false-match`,
+                        { reason: "False match reported from preview" }
+                      );
+                      setMatches((prev) =>
+                        prev ? prev.filter((x) => x.photo_id !== lightboxItem.photo_id) : prev
+                      );
+                      setLightboxItem(null);
+                    }}
+                  >
+                    <Flag className="h-3.5 w-3.5" />
+                    Report Incorrect Match
+                  </Button>
+                )}
+              </div>
+              {eventData.allow_downloads && (
+                <a
+                  href={lightboxItem.download_url}
+                  download={lightboxItem.original_filename}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  <Button variant="accent" size="sm">
+                    <Download className="h-4 w-4" />
+                    Download Original
+                  </Button>
+                </a>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

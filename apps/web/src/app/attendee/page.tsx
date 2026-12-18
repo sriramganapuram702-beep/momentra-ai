@@ -72,6 +72,14 @@ export default function AttendeePortalPage() {
   const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [lightboxPhoto, setLightboxPhoto] = useState<GalleryPhoto | null>(null);
+  const [galleryError, setGalleryError] = useState<string | null>(null);
+  const [privacyNotice, setPrivacyNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (user?.full_name) {
+      setProfileFullName(user.full_name);
+    }
+  }, [user?.full_name]);
 
   // Camera QR Scanner state
   const [scanningQr, setScanningQr] = useState(false);
@@ -169,13 +177,15 @@ export default function AttendeePortalPage() {
   const handleJoinEvent = async (e: React.FormEvent) => {
     e.preventDefault();
     setJoinError(null);
+    const matchedCode = eventCode.trim().match(/MOM-[A-Z0-9]{4}-[A-Z0-9]{4}/i);
+    const normalizedCode = matchedCode ? matchedCode[0].toUpperCase() : eventCode.trim();
     try {
       const val = await api.post<{
         valid: boolean;
         requires_passcode: boolean;
         event: { public_code: string };
       }>("/api/v1/events/validate", {
-        event_code: eventCode.trim(),
+        event_code: normalizedCode,
         passcode: passcode || undefined,
       });
       if (val.requires_passcode && !passcode) {
@@ -217,11 +227,17 @@ export default function AttendeePortalPage() {
 
   const handleBatchZipDownload = async () => {
     if (selectedIds.length === 0 || !galleryQuery.data) return;
-    const first = galleryQuery.data.photos.find((p) => selectedIds.includes(p.photo_id));
+    setGalleryError(null);
+    const selectedPhotos = galleryQuery.data.photos.filter((p) =>
+      selectedIds.includes(p.photo_id)
+    );
+    const first = selectedPhotos[0];
     if (!first) return;
-    const sameEventIds = galleryQuery.data.photos
-      .filter((p) => p.event_id === first.event_id && selectedIds.includes(p.photo_id))
-      .map((p) => p.photo_id);
+    const distinctEvents = new Set(selectedPhotos.map((p) => p.event_id));
+    if (distinctEvents.size > 1) {
+      setGalleryError("Please select photos from one event at a time when downloading a ZIP archive.");
+      return;
+    }
 
     const resp = await fetch(
       `${getApiBaseUrl()}/api/v1/attendees/events/${first.event_id}/download-zip`,
@@ -229,10 +245,13 @@ export default function AttendeePortalPage() {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ photo_ids: sameEventIds }),
+        body: JSON.stringify({ photo_ids: selectedPhotos.map((p) => p.photo_id) }),
       }
     );
-    if (!resp.ok) return;
+    if (!resp.ok) {
+      setGalleryError("Unable to download ZIP archive. Check event permissions or try fewer photos.");
+      return;
+    }
     const blob = await resp.blob();
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -477,6 +496,12 @@ export default function AttendeePortalPage() {
               </div>
             </div>
 
+            {galleryError && (
+              <div className="rounded-xl border border-destructive/40 bg-destructive/10 px-4 py-2.5 text-xs text-destructive">
+                {galleryError}
+              </div>
+            )}
+
             {galleryPhotos.length === 0 ? (
               <Card className="p-10 text-center text-sm text-muted-foreground">
                 No matched photos found yet. Join an event and run a consented search!
@@ -533,7 +558,7 @@ export default function AttendeePortalPage() {
                             />
                           </button>
                           {p.allow_downloads && (
-                            <a href={p.download_url}>
+                            <a href={p.download_url} download={p.original_filename} target="_blank" rel="noreferrer">
                               <Download className="h-4 w-4 text-muted-foreground hover:text-foreground" />
                             </a>
                           )}
@@ -577,16 +602,23 @@ export default function AttendeePortalPage() {
               You remain in full control of your data. Temporary search selfies are deleted right
               after search execution, and you can purge all search sessions or delete your entire account below.
             </p>
+            {privacyNotice && (
+              <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-400">
+                {privacyNotice}
+              </div>
+            )}
             <div className="flex flex-col gap-3 sm:flex-row">
               <Button
                 variant="outline"
                 onClick={async () => {
+                  setPrivacyNotice(null);
                   await api.post("/api/v1/attendees/data-deletion", {
                     scope: "all_biometrics",
                     reason: "User-initiated privacy purge",
                   });
                   queryClient.invalidateQueries({ queryKey: ["attendee-gallery"] });
                   queryClient.invalidateQueries({ queryKey: ["attendee-searches"] });
+                  setPrivacyNotice("All search sessions, temporary references, and consents have been purged.");
                 }}
               >
                 <Trash2 className="h-4 w-4" />
@@ -595,6 +627,9 @@ export default function AttendeePortalPage() {
               <Button
                 variant="destructive"
                 onClick={async () => {
+                  if (!window.confirm("Permanently delete your account, joined events, favorites, and search history? This cannot be undone.")) {
+                    return;
+                  }
                   await api.delete("/api/v1/auth/account");
                   await queryClient.invalidateQueries({ queryKey: ["auth-me"] });
                   router.push("/");
@@ -623,7 +658,7 @@ export default function AttendeePortalPage() {
               <div>
                 <label className="mb-1 block text-xs font-medium">Full Name</label>
                 <Input
-                  defaultValue={user.full_name ?? ""}
+                  value={profileFullName}
                   placeholder="Enter your name"
                   onChange={(e) => setProfileFullName(e.target.value)}
                 />
@@ -733,7 +768,7 @@ export default function AttendeePortalPage() {
                 Report Incorrect Match
               </Button>
               {lightboxPhoto.allow_downloads && (
-                <a href={lightboxPhoto.download_url}>
+                <a href={lightboxPhoto.download_url} download={lightboxPhoto.original_filename} target="_blank" rel="noreferrer">
                   <Button variant="accent" size="sm">
                     <Download className="h-4 w-4" />
                     Download Original
